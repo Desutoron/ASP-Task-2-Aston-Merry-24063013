@@ -34,8 +34,8 @@ A small Zig library for **cooperative fibers** (user-space threads) on Linux x86
 Developed and tested on **csctcloud.uwe.ac.uk** with the Zig installed there, **0.18.0-dev.738+ae9a8acc7**.
 
 ```sh
-git clone <this repository>
-cd ASP-Task2
+git clone https://github.com/Desutoron/ASP-Task-2-Aston-Merry-24063013.git
+cd ASP-Task-2-Aston-Merry-24063013
 
 zig build test                          # all unit tests (Debug)
 zig build test -Doptimize=ReleaseFast   # the same tests, fully optimised
@@ -59,7 +59,7 @@ zig build test -Dcontext-lib=/opt/asp/libcontext.a
 ## Repository layout
 
 ```text
-ASP-Task2/
+ASP-Task-2-Aston-Merry-24063013/
 ├── build.zig            build script: library, demo executables, tests, docs
 ├── build.zig.zon        package manifest
 ├── ct_lib/
