@@ -514,7 +514,7 @@ All 36 pass in all four optimisation modes on csctcloud, and with the prebuilt `
 - The next steps towards async/await would be:
   - a `join` handle, or a future/promise holding a fiber's result;
   - letting `yield` wait on I/O readiness (`epoll`).
-- **x86-64 System V only**, because that is what the supplied assembly implements.
+- The project uses x86-64 System V only, because that is what the supplied assembly implements.
 
 ## References
 
