@@ -1,6 +1,6 @@
 # A Fiber Scheduler in Zig
 
-A small Zig library for **cooperative fibers** (user-space threads) on Linux x86-64. All fibers run on one OS thread; no POSIX or other runtime threads are used. Each fiber has its own stack, and fibers hand control to one another with `yield`. A first-in, first-out (FIFO) scheduler runs them in turn.
+A small Zig library for cooperative fibers (user-space threads) on Linux x86-64. All fibers run on one OS thread; no POSIX or other runtime threads are used. Each fiber has its own stack, and fibers hand control to one another with `yield`. A first-in, first-out (FIFO) scheduler runs them in turn.
 
 | Task | What it adds | Code | Demo |
 |---|---|---|---|
@@ -126,7 +126,7 @@ Task 1 is two programs in two files. `zig build task1` runs both, one after the 
 
 ### Part 1: `get_context` / `set_context` ([`src/task1_continuation.zig`](src/task1_continuation.zig))
 
-`get_context(&c)` saves the instruction pointer, stack pointer and the six callee-saved registers (rbx, rbp, r12 to r15). `set_context(&c)` restores them, so execution continues as if `get_context` had **returned a second time**. `continuation` is the brief's program, line for line:
+`get_context(&c)` saves the instruction pointer, stack pointer and the six callee-saved registers (rbx, rbp, r12 to r15). `set_context(&c)` restores them, so execution continues as if `get_context` had returned a second time. `continuation` is the brief's program, line for line:
 
 ```zig
 var x: usize = 0;                       // 1 set x to 0
@@ -171,11 +171,11 @@ pub fn entryStackPointer(stack: []u8) usize {
  low addresses
 ```
 
-The ectra 8 bytes are needed because normal `call` pushes an 8-byte return address, so on entry to any function the ABI guarantees `(rsp + 8) % 16 == 0`. The assembly enters the function with `push rip; ret`, which leaves rsp exactly where the context put it, with nothing pushed. Subtracting another 8 gives the function the alignment it expects. Without it, compiler-generated aligned SSE instructions (`movaps`) in the function can fault. Tests check `rsp % 16 == 8` for every possible stack end address.
+The extra 8 bytes are needed because normal `call` pushes an 8-byte return address, so on entry to any function the ABI guarantees `(rsp + 8) % 16 == 0`. The assembly enters the function with `push rip; ret`, which leaves rsp exactly where the context put it, with nothing pushed. Subtracting another 8 gives the function the alignment it expects. Without it, compiler-generated aligned SSE instructions (`movaps`) in the function can fault. Tests check `rsp % 16 == 8` for every possible stack end address.
 
 `foo` and `goo` each get a 64 KiB stack (the brief suggests 4096 bytes, but `std.debug.print` in a Debug build needs more).
 
-`foo` cannot `return`: it is on a different stack from `main`, and no return address was pushed, so `ret` would jump to garbage. Control can only leave `foo` through another `set_context`. In Part 2, the last statement of `foo` is `set_context(&goo_context)`, so **control passes to `goo` at the end of `foo`**. `goo` then uses `set_context(&main_context)` to go back to where `main` called `get_context`. A unit test checks that `foo`'s and `goo`'s locals really lie inside `foo_stack` and `goo_stack`.
+`foo` cannot `return`: it is on a different stack from `main`, and no return address was pushed, so `ret` would jump to garbage. Control can only leave `foo` through another `set_context`. In Part 2, the last statement of `foo` is `set_context(&goo_context)`, so control passes to `goo` at the end of `foo`. `goo` then uses `set_context(&main_context)` to go back to where `main` called `get_context`. A unit test checks that `foo`'s and `goo`'s locals really lie inside `foo_stack` and `goo_stack`.
 
 ### Part 3: a variant in which foo and goo pause and are resumed
 
@@ -289,7 +289,7 @@ pub fn fiber_exit(self: *Scheduler) noreturn {
 }
 ```
 
-There is no `while`: **the loop is made by `get_context`**. Line 10 saves the scheduler's position. Every time a fiber exits, yields or returns, it calls `set_context(&self.context)`, and execution continues just after line 10 as if `get_context` had returned again. The scheduler tidies up the fiber that just stopped and starts the next one. When the queue is empty it falls through and `do_it` returns. Unlike Task 1's `x`, no `volatile` is needed: nothing is kept in a local variable across the second return, and everything is read through `self`, which lives in memory.
+There is no `while`: the loop is made by `get_context`. Line 10 saves the scheduler's position. Every time a fiber exits, yields or returns, it calls `set_context(&self.context)`, and execution continues just after line 10 as if `get_context` had returned again. The scheduler tidies up the fiber that just stopped and starts the next one. When the queue is empty it falls through and `do_it` returns. Unlike Task 1's `x`, no `volatile` is needed: nothing is kept in a local variable across the second return, and everything is read through `self`, which lives in memory.
 
 `s` is global because fiber bodies have the signature `fn () void` and so receive no parameters. `fiber_exit`, `yield` and `get_data` are called from inside those bodies, so they need a well-known place to find the scheduler: its queue, the running fiber, and the context to jump back to. A global also has a fixed address that lives for the whole program, which matters because every fiber stores a pointer to `s.context` and switches back to it. Everything runs on one thread, so there is no race on the global. The cost is one scheduler per program and hidden shared state. To keep the brief's global API but still test with fresh, leak-checked schedulers, the free functions use whichever `Scheduler` is running `do_it` and fall back to `s`.
 
@@ -424,7 +424,7 @@ The tests use Zig's built-in unit test framework (`test` blocks, `std.testing`).
 
 - **Exact expected output.** Each demonstration prints through a small helper ([`src/demo_output.zig`](src/demo_output.zig)). A test can capture that text and compare it, character for character, with the expected output, e.g. `"fiber 1\nfiber 2\n"`.
 - **Exact ordering.** Library tests have fibers append characters to a trace and compare the whole string. For example, `"b2a"` means *fiber 1 before*, *fiber 2*, *fiber 1 after*.
-- **Leak detection.** Every scheduler and Fiber test allocates with **`std.testing.allocator`**, which fails the test if any fiber, stack or queue buffer is not freed.
+- **Leak detection.** Every scheduler and Fiber test allocates with `std.testing.allocator`, which fails the test if any fiber, stack or queue buffer is not freed.
 
 ### The tests, by task
 
