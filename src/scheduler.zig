@@ -77,34 +77,50 @@ pub const Scheduler = struct {
 
     /// Run queued fibers in FIFO order until none are left.
     ///
-    /// This is the brief's loop with `swap_context` in place of
-    /// `get_context` + `set_context`: one call saves the loop's position in
-    /// `self.context` and enters the fiber. When the fiber yields, exits or
-    /// returns, it switches to `self.context` and `swap_context` returns here.
+    /// This follows the brief's pseudo-code. There is no `while`: the loop is
+    /// formed by `get_context`. Every time a fiber yields, exits or returns, it
+    /// switches to `self.context`, so execution continues just after the
+    /// `get_context` call as if it had returned again. Nothing changed after
+    /// `get_context` is kept in a local variable; everything is read through
+    /// `self`, which is in memory, so no `volatile` is needed.
     pub fn do_it(self: *Scheduler) void {
         if (active != null) @panic("do_it cannot be called from inside a fiber");
         active = self;
         defer active = null;
 
-        while (self.fibers.popFront()) |fiber| {
+        // "return here to re-enter scheduler / call get_context with context_"
+        _ = context.get_context(&self.context);
+
+        // A fiber has just switched back: free it if it has finished.
+        if (self.current) |previous| {
+            self.current = null;
+            if (previous.state == .finished) self.retire(previous);
+        }
+
+        // "if fibers_ is not empty: set f by popping from fibers_ ...
+        //  set c calling get_context from f; call set_context with c"
+        if (self.fibers.popFront()) |fiber| {
             self.current = fiber;
             fiber.state = .running;
-            context.swap_context(&self.context, fiber.get_context());
-            // Back in the scheduler: the fiber yielded, exited or returned.
-            self.current = null;
-            if (fiber.state == .finished) self.retire(fiber);
+            context.set_context(fiber.get_context());
         }
+        // The queue is empty, so every fiber has finished.
     }
 
     /// End the running fiber and switch back to `do_it`. Never returns.
     pub fn fiber_exit(self: *Scheduler) noreturn {
         const fiber = self.current orelse @panic("fiber_exit called outside a fiber");
         fiber.state = .finished;
+        // "jump back to the scheduler 'loop' / call set_context with context_"
         context.set_context(&self.context);
     }
 
     /// Put the running fiber at the back of the queue and let the next one run.
     /// Execution continues after this call when the fiber is next scheduled.
+    ///
+    /// `swap_context` saves the fiber's position in its own context and loads
+    /// the scheduler's in one call. When `do_it` later pops this fiber and calls
+    /// `set_context` on its context, the `swap_context` call returns here.
     pub fn yield(self: *Scheduler) void {
         const fiber = self.current orelse @panic("yield called outside a fiber");
         fiber.state = .ready;
@@ -188,8 +204,9 @@ pub fn getData(comptime T: type) ?*T {
 /// For each function passed in, the compiler generates a `Closure` type
 /// holding exactly that function's argument tuple and a no-argument
 /// `run` that matches `Body`. The tuple is copied onto the heap, `run` copies
-/// it onto the fiber's stack, frees the heap copy and calls `function`. The
-/// compiler checks the arguments against the function's parameter types.
+/// it onto the fiber's stack, frees the heap copy, calls `function` and then
+/// ends with `fiber_exit()`, as the API requires of every fiber. The compiler
+/// checks the arguments against the function's parameter types.
 pub fn spawnWith(comptime function: anytype, args: std.meta.ArgsTuple(@TypeOf(function))) error{OutOfMemory}!void {
     const Function = @TypeOf(function);
     if (@typeInfo(Function).@"fn".return_type.? != void) {
@@ -207,6 +224,7 @@ pub fn spawnWith(comptime function: anytype, args: std.meta.ArgsTuple(@TypeOf(fu
             scheduler.current.?.data = null;
             scheduler.allocator.destroy(closure);
             @call(.auto, function, arguments);
+            fiber_exit();
         }
     };
 

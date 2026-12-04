@@ -1,61 +1,34 @@
-//! Task 1: using get_context/set_context directly.
+//! Task 1, second program ("in a new file"): functions on their own stacks.
 //!
-//! Part 1: the brief's continuation program; "a message" is printed twice.
 //! Part 2: foo and goo each start on their own stack through set_context.
 //!         foo cannot return, so control passes to goo at the end of foo.
 //! Part 3: a variant in which foo and goo pause and main resumes them later,
 //!         the idea that yield is built on in Task 3.
 //!
-//! Run with `zig build task1`.
+//! Run with `zig build task1-stacks` (or `zig build task1` for both files).
 
 const std = @import("std");
 const fibers = @import("fibers");
+const out = @import("demo_output.zig");
 const Context = fibers.Context;
 const get_context = fibers.context.get_context;
 const set_context = fibers.context.set_context;
 
-/// The brief suggests 4096 bytes. std.debug.print needs more than that in a
-/// Debug build, so each stack gets 64 KiB.
+/// The brief uses 4096 bytes. std.debug.print needs more than that in a Debug
+/// build, so each stack gets 64 KiB.
 const stack_size = 64 * 1024;
 
 /// Type of a function started with set_context. It is entered by `ret`, not
 /// `call`, so it has no return address and must never return.
 const Entry = *const fn () callconv(.c) noreturn;
 
-/// Point `c` at `entry`, running on `stack` (the brief's "set rip of c to foo;
-/// set rsp of c to sp", with the alignment and red zone fixes).
+/// Point `c` at `entry` on `stack`: the brief's "set rip of c to foo; set rsp
+/// of c to sp", with the alignment and red-zone fixes applied by
+/// `entryStackPointer` (sp AND -16, sp MINUS 128, then 8 for entry alignment).
 fn prepare(c: *Context, stack: []align(16) u8, entry: Entry) void {
     c.* = .{}; // rbp = 0 marks the end of the frame chain for stack traces
     c.rip = @ptrCast(@constCast(entry));
     c.rsp = @ptrFromInt(fibers.context.entryStackPointer(stack));
-}
-
-// ---------------------------------------------------------------------------
-// Part 1: the brief's continuation program
-// ---------------------------------------------------------------------------
-
-/// 1 set x to 0; 2 set c to get_context; 3 output "a message";
-/// 4 if x == 0: 5 set x to x PLUS 1; 6 call set_context with c.
-///
-/// `x` is accessed through a volatile pointer. Without it the optimiser could
-/// keep x in a register, and set_context would bring back the register value
-/// saved by get_context (x == 0), so the program would loop forever.
-/// Returns how many times the message was output.
-fn continuation(comptime print: bool) usize {
-    var x: usize = 0;
-    const volatile_x: *volatile usize = &x;
-    var outputs: usize = 0;
-    const volatile_outputs: *volatile usize = &outputs;
-    var c: Context = .{};
-
-    _ = get_context(&c);
-    if (print) std.debug.print("a message\n", .{});
-    volatile_outputs.* += 1;
-    if (volatile_x.* == 0) {
-        volatile_x.* += 1;
-        set_context(&c);
-    }
-    return volatile_outputs.*;
 }
 
 // ---------------------------------------------------------------------------
@@ -68,15 +41,14 @@ var goo_context: Context = .{};
 var foo_stack: [stack_size]u8 align(16) = undefined;
 var goo_stack: [stack_size]u8 align(16) = undefined;
 
-/// Stack addresses seen by foo and goo, checked by the unit test.
+/// Addresses of a local in foo and in goo, checked by a unit test.
 var foo_local_address: usize = 0;
 var goo_local_address: usize = 0;
-var quiet = false;
 
 fn foo() callconv(.c) noreturn {
     var marker: u8 = 0;
     foo_local_address = @intFromPtr(&marker);
-    if (!quiet) std.debug.print("you called foo (running on foo_stack)\n", .{});
+    out.print("you called foo (running on foo_stack)\n", .{});
     // foo cannot return: main is on a different stack and nothing pushed a
     // return address. foo's last action is therefore to start goo.
     set_context(&goo_context);
@@ -85,7 +57,7 @@ fn foo() callconv(.c) noreturn {
 fn goo() callconv(.c) noreturn {
     var marker: u8 = 0;
     goo_local_address = @intFromPtr(&marker);
-    if (!quiet) std.debug.print("you called goo (running on goo_stack)\n", .{});
+    out.print("you called goo (running on goo_stack)\n", .{});
     // Resume main where it called get_context.
     set_context(&main_context);
 }
@@ -101,7 +73,7 @@ fn fooThenGoo() void {
         prepare(&goo_context, &goo_stack, goo);
         set_context(&foo_context);
     }
-    if (!quiet) std.debug.print("main: back on the main stack after goo\n", .{});
+    out.print("main: back on the main stack after goo\n", .{});
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +90,7 @@ fn PausingWorker(comptime name: []const u8, comptime initial: usize) type {
         var resumed: bool = false;
 
         fn start() void {
+            resumed = false;
             prepare(&context, &stack, entry);
             set_context(&context);
         }
@@ -127,15 +100,15 @@ fn PausingWorker(comptime name: []const u8, comptime initial: usize) type {
             // while the worker is paused.
             var counter: usize = initial;
             const volatile_counter: *volatile usize = &counter;
-            std.debug.print("{s}: started, counter = {d}\n", .{ name, volatile_counter.* });
+            out.print("{s}: started, counter = {d}\n", .{ name, volatile_counter.* });
 
             _ = get_context(&context); // remember where to resume
             if (!resumed) {
                 volatile_counter.* += 1;
-                std.debug.print("{s}: pausing with counter = {d}\n", .{ name, volatile_counter.* });
+                out.print("{s}: pausing with counter = {d}\n", .{ name, volatile_counter.* });
                 set_context(&main_context);
             }
-            std.debug.print("{s}: resumed, counter still = {d}\n", .{ name, volatile_counter.* });
+            out.print("{s}: resumed, counter still = {d}\n", .{ name, volatile_counter.* });
             set_context(&main_context);
         }
 
@@ -160,25 +133,22 @@ fn pauseAndResume() void {
         1 => PausingFoo.start(),
         2 => PausingGoo.start(),
         3 => {
-            std.debug.print("main: both paused; resuming foo\n", .{});
+            out.print("main: both paused; resuming foo\n", .{});
             PausingFoo.resumeWorker();
         },
         4 => {
-            std.debug.print("main: resuming goo\n", .{});
+            out.print("main: resuming goo\n", .{});
             PausingGoo.resumeWorker();
         },
-        else => std.debug.print("main: both finished\n", .{}),
+        else => out.print("main: both finished\n", .{}),
     }
 }
 
 pub fn main() void {
-    std.debug.print("== Part 1: get_context / set_context ==\n", .{});
-    _ = continuation(true);
-
-    std.debug.print("\n== Part 2: foo and goo on their own stacks ==\n", .{});
+    out.print("== Part 2: foo and goo on their own stacks ==\n", .{});
     fooThenGoo();
 
-    std.debug.print("\n== Part 3: variant: pausing and resuming ==\n", .{});
+    out.print("\n== Part 3: variant: pausing and resuming ==\n", .{});
     pauseAndResume();
 }
 
@@ -186,9 +156,7 @@ pub fn main() void {
 // Tests
 // ---------------------------------------------------------------------------
 
-test "the continuation program outputs its message exactly twice" {
-    try std.testing.expectEqual(@as(usize, 2), continuation(false));
-}
+const testing = std.testing;
 
 test "prepare gives foo and goo separate, correctly aligned stacks" {
     var a: Context = .{};
@@ -196,21 +164,49 @@ test "prepare gives foo and goo separate, correctly aligned stacks" {
     prepare(&a, &foo_stack, foo);
     prepare(&b, &goo_stack, goo);
     for ([_]Context{ a, b }) |c| {
-        try std.testing.expectEqual(@as(usize, 8), @intFromPtr(c.rsp.?) % 16);
+        try testing.expectEqual(@as(usize, 8), @intFromPtr(c.rsp.?) % 16);
     }
     const foo_sp = @intFromPtr(a.rsp.?);
-    try std.testing.expect(foo_sp > @intFromPtr(&foo_stack) and foo_sp < @intFromPtr(&foo_stack) + stack_size);
-    try std.testing.expectEqual(@intFromPtr(&foo), @intFromPtr(a.rip.?));
+    try testing.expect(foo_sp > @intFromPtr(&foo_stack) and foo_sp < @intFromPtr(&foo_stack) + stack_size);
+    try testing.expectEqual(@intFromPtr(&foo), @intFromPtr(a.rip.?));
+    try testing.expectEqual(@intFromPtr(&goo), @intFromPtr(b.rip.?));
 }
 
-test "foo and goo really execute on their own stacks, then main resumes" {
-    quiet = true;
-    defer quiet = false;
+test "foo runs, hands control to goo, and goo returns control to main" {
+    var buffer: [256]u8 = undefined;
+    const text = try out.capture(&buffer, fooThenGoo, .{});
+    try testing.expectEqualStrings(
+        \\you called foo (running on foo_stack)
+        \\you called goo (running on goo_stack)
+        \\main: back on the main stack after goo
+        \\
+    , text);
+}
+
+test "foo's and goo's locals really live on foo_stack and goo_stack" {
+    var buffer: [256]u8 = undefined;
     foo_local_address = 0;
     goo_local_address = 0;
-    fooThenGoo();
+    _ = try out.capture(&buffer, fooThenGoo, .{});
     const foo_base = @intFromPtr(&foo_stack);
     const goo_base = @intFromPtr(&goo_stack);
-    try std.testing.expect(foo_local_address >= foo_base and foo_local_address < foo_base + stack_size);
-    try std.testing.expect(goo_local_address >= goo_base and goo_local_address < goo_base + stack_size);
+    try testing.expect(foo_local_address >= foo_base and foo_local_address < foo_base + stack_size);
+    try testing.expect(goo_local_address >= goo_base and goo_local_address < goo_base + stack_size);
+}
+
+test "paused workers resume with their locals intact, in the order main chooses" {
+    var buffer: [512]u8 = undefined;
+    const text = try out.capture(&buffer, pauseAndResume, .{});
+    try testing.expectEqualStrings(
+        \\foo: started, counter = 4
+        \\foo: pausing with counter = 5
+        \\goo: started, counter = 9
+        \\goo: pausing with counter = 10
+        \\main: both paused; resuming foo
+        \\foo: resumed, counter still = 5
+        \\main: resuming goo
+        \\goo: resumed, counter still = 10
+        \\main: both finished
+        \\
+    , text);
 }

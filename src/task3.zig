@@ -10,20 +10,21 @@
 
 const std = @import("std");
 const fibers = @import("fibers");
+const out = @import("demo_output.zig");
 
 // ---------------------------------------------------------------------------
 // Part 1: the brief's yield example
 // ---------------------------------------------------------------------------
 
 fn func1() void {
-    std.debug.print("fiber 1 before\n", .{});
+    out.print("fiber 1 before\n", .{});
     fibers.yield();
-    std.debug.print("fiber 1 after\n", .{});
+    out.print("fiber 1 after\n", .{});
     fibers.fiber_exit();
 }
 
 fn func2() void {
-    std.debug.print("fiber 2\n", .{});
+    out.print("fiber 2\n", .{});
     fibers.fiber_exit();
 }
 
@@ -52,11 +53,11 @@ fn producer() void {
         // Wait until the consumer has emptied the slot.
         while (mailbox.slot != null) fibers.yield();
         mailbox.slot = value * value;
-        std.debug.print("producer: put {d}\n", .{value * value});
+        out.print("producer: put {d}\n", .{value * value});
         fibers.yield();
     }
     mailbox.producer_done = true;
-    std.debug.print("producer: done\n", .{});
+    out.print("producer: done\n", .{});
     fibers.fiber_exit();
 }
 
@@ -66,11 +67,11 @@ fn consumer() void {
         if (mailbox.slot) |item| {
             mailbox.slot = null;
             mailbox.total += item;
-            std.debug.print("consumer: took {d}, running total {d}\n", .{ item, mailbox.total });
+            out.print("consumer: took {d}, running total {d}\n", .{ item, mailbox.total });
         } else if (mailbox.producer_done) break;
         fibers.yield();
     }
-    std.debug.print("consumer: finished, total = {d}\n", .{mailbox.total});
+    out.print("consumer: finished, total = {d}\n", .{mailbox.total});
     fibers.fiber_exit();
 }
 
@@ -79,7 +80,7 @@ fn producerConsumerExample() !void {
     try fibers.spawn(producer, &mailbox);
     try fibers.spawn(consumer, &mailbox);
     fibers.do_it();
-    std.debug.print("main: mailbox total is {d} (1 + 4 + 9 + 16 + 25 = 55)\n", .{mailbox.total});
+    out.print("main: mailbox total is {d} (1 + 4 + 9 + 16 + 25 = 55)\n", .{mailbox.total});
 }
 
 // ---------------------------------------------------------------------------
@@ -89,10 +90,10 @@ fn producerConsumerExample() !void {
 fn countdown(name: []const u8, from: u32) void {
     var n = from;
     while (n > 0) : (n -= 1) {
-        std.debug.print("{s}: {d}\n", .{ name, n });
+        out.print("{s}: {d}\n", .{ name, n });
         fibers.yield();
     }
-    std.debug.print("{s}: lift-off\n", .{name});
+    out.print("{s}: lift-off\n", .{name});
 }
 
 fn spawnWithExample() !void {
@@ -103,12 +104,60 @@ fn spawnWithExample() !void {
 }
 
 pub fn main() !void {
-    std.debug.print("== Part 1: yield ==\n", .{});
+    out.print("== Part 1: yield ==\n", .{});
     try yieldExample();
 
-    std.debug.print("\n== Part 2: yield + get_data (producer/consumer) ==\n", .{});
+    out.print("\n== Part 2: yield + get_data (producer/consumer) ==\n", .{});
     try producerConsumerExample();
 
-    std.debug.print("\n== Part 3: spawnWith (typed fiber arguments) ==\n", .{});
+    out.print("\n== Part 3: spawnWith (typed fiber arguments) ==\n", .{});
     try spawnWithExample();
+}
+
+// ---------------------------------------------------------------------------
+// Tests: each demonstration must print exactly the expected output.
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+
+test "brief yield example: fiber 2 runs between fiber 1's before and after" {
+    var buffer: [256]u8 = undefined;
+    const text = try out.capture(&buffer, yieldExample, .{});
+    try testing.expectEqualStrings("fiber 1 before\nfiber 2\nfiber 1 after\n", text);
+}
+
+test "yield with get_data: producer and consumer share every value in order" {
+    var buffer: [1024]u8 = undefined;
+    const text = try out.capture(&buffer, producerConsumerExample, .{});
+    try testing.expectEqualStrings(
+        \\producer: put 1
+        \\consumer: took 1, running total 1
+        \\producer: put 4
+        \\consumer: took 4, running total 5
+        \\producer: put 9
+        \\consumer: took 9, running total 14
+        \\producer: put 16
+        \\consumer: took 16, running total 30
+        \\producer: put 25
+        \\consumer: took 25, running total 55
+        \\producer: done
+        \\consumer: finished, total = 55
+        \\main: mailbox total is 55 (1 + 4 + 9 + 16 + 25 = 55)
+        \\
+    , text);
+}
+
+test "spawnWith: two typed countdowns interleave at each yield" {
+    var buffer: [256]u8 = undefined;
+    const text = try out.capture(&buffer, spawnWithExample, .{});
+    try testing.expectEqualStrings(
+        \\rocket A: 3
+        \\rocket B: 2
+        \\rocket A: 2
+        \\rocket B: 1
+        \\rocket A: 1
+        \\rocket B: lift-off
+        \\rocket A: lift-off
+        \\
+    , text);
 }
