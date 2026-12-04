@@ -122,7 +122,7 @@ pub fn main() !void {
 
 ## Task 1: contexts and stacks
 
-As the brief asks, Task 1 is two programs in two files. `zig build task1` runs both, one after the other.
+Task 1 is two programs in two files. `zig build task1` runs both, one after the other.
 
 ### Part 1: `get_context` / `set_context` ([`src/task1_continuation.zig`](src/task1_continuation.zig))
 
@@ -145,7 +145,7 @@ if (volatile_x.* == 0) {                // 4 if x == 0:
 
 ### Part 2: foo and goo on their own stacks ([`src/task1_stacks.zig`](src/task1_stacks.zig))
 
-The brief asks for this program "in a new file". A function started with `set_context` runs on a stack we provide. The stack pointer has to be set up as the System V ABI requires ([`entryStackPointer`](src/context.zig)):
+A function started with `set_context` runs on a stack we provide. The stack pointer has to be set up as the System V ABI requires ([`entryStackPointer`](src/context.zig)):
 
 ```zig
 pub fn entryStackPointer(stack: []u8) usize {
@@ -242,7 +242,7 @@ fn entryTrampoline() callconv(.naked) noreturn {
 }
 ```
 
-A naked function has no compiler-generated prologue, so nothing can overwrite r12 before it is moved into rdi, the first argument register. `jmp` rather than `call` keeps rsp's entry alignment intact for `fiberMain(self: *Fiber)`. `fiberMain` runs the body. If the body *returns* instead of calling `fiber_exit` (undefined in the brief), it marks the fiber finished and switches back to the scheduler instead of crashing.
+A naked function has no compiler-generated prologue, so nothing can overwrite r12 before it is moved into rdi, the first argument register. `jmp` rather than `call` keeps rsp's entry alignment intact for `fiberMain(self: *Fiber)`. `fiberMain` runs the body. If the body *returns* instead of calling `fiber_exit`, it marks the fiber finished and switches back to the scheduler instead of crashing.
 
 The brief's rework of the foo example is Part 1 of [`src/task2.zig`](src/task2.zig):
 
@@ -295,7 +295,7 @@ There is no `while`: **the loop is made by `get_context`**. Line 10 saves the sc
 
 ### `get_data`
 
-Each fiber stores the `data` pointer it was created with. `get_data()` returns the running fiber's pointer, or null if none was given or no fiber is running. `getData(T)` adds the cast. Part 3 of [`src/task2.zig`](src/task2.zig) is the brief's example: two fibers share one integer through the pointer.
+Each fiber stores the `data` pointer it was created with. `get_data()` returns the running fiber's pointer, or null if none was given or no fiber is running. `getData(T)` adds the cast.
 
 ### Output: `zig build task2`
 
@@ -314,7 +314,6 @@ fiber 1: 10
 fiber 2: 11
 ```
 
-(The brief's `get_data` pseudo-code also outputs `"fiber 1"` on its own line before `fiber 1: 10`, so the demo does too.)
 
 ![zig build task2 on csctcloud](screenshots/task2.png)
 
