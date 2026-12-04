@@ -4,41 +4,53 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const root = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
-    root.addAssemblyFile(b.path("ct_lib/context.s"));
-    root.link_libc = true;
+    // The fiber library. The supplied assembly is part of this module, so
+    // anything that imports "fibers" gets get_context/set_context/swap_context.
+    const fibers = b.addModule("fibers", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    fibers.addAssemblyFile(b.path("ct_lib/context.s"));
 
-    const main_module = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
-    main_module.addImport("scheduler", root);
-    const exe = b.addExecutable(.{ .name = "task3-scheduler", .root_module = main_module });
-    b.installArtifact(exe);
-    const run = b.addRunArtifact(exe);
-    b.step("run", "Run the Task 3 scheduler demonstration").dependOn(&run.step);
+    const lib = b.addLibrary(.{ .name = "fibers", .linkage = .static, .root_module = fibers });
+    b.installArtifact(lib);
 
-    addTask(b, target, optimize, "task1", "src/task1.zig");
-    addTask(b, target, optimize, "task2", "src/task2.zig");
+    // One executable per task.
+    const tasks = [_]struct { name: []const u8, path: []const u8, description: []const u8 }{
+        .{ .name = "task1", .path = "src/task1.zig", .description = "Run Task 1: get_context/set_context and foo/goo stacks" },
+        .{ .name = "task2", .path = "src/task2.zig", .description = "Run Task 2: Fiber class, scheduler and get_data" },
+        .{ .name = "task3", .path = "src/task3.zig", .description = "Run Task 3: yield, producer/consumer and spawnWith" },
+    };
 
-    const root_tests = b.addTest(.{ .root_module = root });
-    const task1_tests = b.addTest(.{ .root_module = taskModule(b, target, optimize, "src/task1.zig") });
-    const task2_tests = b.addTest(.{ .root_module = taskModule(b, target, optimize, "src/task2.zig") });
-    const run_tests = b.addRunArtifact(root_tests);
-    run_tests.step.dependOn(&b.addRunArtifact(task1_tests).step);
-    run_tests.step.dependOn(&b.addRunArtifact(task2_tests).step);
-    b.step("test", "Run Task 1, Task 2 and Task 3 unit tests").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Run all unit tests");
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fibers })).step);
 
-    const task1_run = b.addRunArtifact(b.addExecutable(.{ .name = "task1", .root_module = taskModule(b, target, optimize, "src/task1.zig") }));
-    b.step("task1", "Run standalone Task 1 context demonstration").dependOn(&task1_run.step);
-    const task2_run = b.addRunArtifact(b.addExecutable(.{ .name = "task2", .root_module = taskModule(b, target, optimize, "src/task2.zig") }));
-    b.step("task2", "Run standalone Task 2 fiber demonstration").dependOn(&task2_run.step);
-}
+    for (tasks) |task| {
+        const module = b.createModule(.{
+            .root_source_file = b.path(task.path),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "fibers", .module = fibers }},
+        });
+        const exe = b.addExecutable(.{ .name = task.name, .root_module = module });
+        b.installArtifact(exe);
 
-fn taskModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, path: []const u8) *std.Build.Module {
-    const module = b.createModule(.{ .root_source_file = b.path(path), .target = target, .optimize = optimize });
-    module.addAssemblyFile(b.path("ct_lib/context.s"));
-    module.link_libc = true;
-    return module;
-}
-fn addTask(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, name: []const u8, path: []const u8) void {
-    const exe = b.addExecutable(.{ .name = name, .root_module = taskModule(b, target, optimize, path) });
-    b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        b.step(task.name, task.description).dependOn(&run.step);
+        if (std.mem.eql(u8, task.name, "task3")) {
+            b.step("run", "Run Task 3 (same as `zig build task3`)").dependOn(&run.step);
+        }
+
+        // Task files can contain their own tests (Task 1 does).
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    }
+
+    const docs = b.addInstallDirectory(.{
+        .source_dir = lib.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    });
+    b.step("docs", "Generate API documentation in zig-out/docs").dependOn(&docs.step);
 }

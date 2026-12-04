@@ -1,133 +1,111 @@
-//! Task 2: an owning Fiber abstraction with a get_context accessor.
+//! Task 2 demonstrations.
+//!
+//! Part 1: the foo example reworked to use the Fiber class
+//!         (create a fiber, get its context, set_context to it).
+//! Part 2: the scheduler example: fibers created by the caller, passed to
+//!         s.spawn by address, run in order by s.do_it.
+//! Part 3: get_data: two fibers share an integer through their data pointer.
+//!
+//! Run with `zig build task2`.
+
 const std = @import("std");
-const Context = extern struct { rip: ?*anyopaque = null, rsp: ?*anyopaque = null, rbx: ?*anyopaque = null, rbp: ?*anyopaque = null, r12: ?*anyopaque = null, r13: ?*anyopaque = null, r14: ?*anyopaque = null, r15: ?*anyopaque = null };
-extern "c" fn get_context(*Context) callconv(.c) c_int;
-const save_execution_context = get_context;
-extern "c" fn set_context(*Context) callconv(.c) void;
-pub const FiberFn = *const fn (?*anyopaque) void;
-pub const Fiber = struct {
-    const Self = @This();
-    context: Context = .{},
-    caller: Context = .{},
-    stack: []align(16) u8,
-    body: FiberFn,
-    argument: ?*anyopaque,
-    started: bool = false,
-    finished: bool = false,
-    resume_pending: bool = false,
-    pause_pending: bool = false,
-    pub fn init(allocator: std.mem.Allocator, body: FiberFn, argument: ?*anyopaque) !Self {
-        const stack = try allocator.alignedAlloc(u8, .@"16", 64 * 1024);
-        errdefer allocator.free(stack);
-        var self = Self{ .stack = stack, .body = body, .argument = argument };
-        const top = (@intFromPtr(stack.ptr) + stack.len) & ~@as(usize, 15);
-        // Red zone 128 bytes; push/ret enters trampoline at RSP % 16 == 8.
-        self.context.rip = @ptrCast(@constCast(&trampoline));
-        self.context.rsp = @ptrFromInt(top - 128 - 8);
-        return self;
-    }
-    /// Access the machine context created for this fiber, as in the outline.
-    pub fn get_context(self: *Self) *Context {
-        return &self.context;
-    }
-    pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
-        allocator.free(self.stack);
-        self.* = undefined;
-    }
-    /// Run until paused or body returns. Subsequent resumes after completion are no-ops.
-    pub fn resumeFiber(self: *Self) void {
-        if (self.finished) return;
-        _ = save_execution_context(&self.caller);
-        if (!self.resume_pending) {
-            self.resume_pending = true;
-            active = self;
-            set_context(self.get_context());
-        } else {
-            self.resume_pending = false;
-        }
-    }
-    /// Pause current fiber; next resume continues immediately after this call.
-    pub fn pause() void {
-        const self = active orelse @panic("Fiber.pause called outside a fiber");
-        _ = save_execution_context(self.get_context());
-        if (!self.pause_pending) {
-            self.pause_pending = true;
-            set_context(&self.caller);
-        } else {
-            self.pause_pending = false;
-        }
-    }
-};
-var active: ?*Fiber = null;
-fn trampoline() callconv(.c) noreturn {
-    const self = active orelse @panic("fiber entered without active owner");
-    if (!self.started) {
-        self.started = true;
-        self.body(self.argument);
-    }
-    self.finished = true;
-    set_context(&self.caller);
-    unreachable;
+const fibers = @import("fibers");
+const Fiber = fibers.Fiber;
+const Context = fibers.Context;
+
+// ---------------------------------------------------------------------------
+// Part 1: foo as a Fiber
+// ---------------------------------------------------------------------------
+
+var main_context: Context = .{};
+
+fn foo() void {
+    std.debug.print("you called foo\n", .{});
+    // Return to main, which saved its position with get_context.
+    fibers.context.set_context(&main_context);
 }
-const Demo = struct { label: []const u8, step: usize = 4 };
-fn foo(arg: ?*anyopaque) void {
-    const d: *Demo = @ptrCast(@alignCast(arg.?));
-    std.debug.print("{s}: foo start ({d})\n", .{ d.label, d.step });
-    d.step += 1;
-    Fiber.pause();
-    std.debug.print("{s}: foo resumed ({d})\n", .{ d.label, d.step });
+
+fn fiberClassExample(allocator: std.mem.Allocator) !void {
+    var f = try Fiber.init(allocator, foo, null);
+    defer f.deinit(allocator);
+
+    var started: bool = false;
+    const volatile_started: *volatile bool = &started;
+
+    _ = fibers.context.get_context(&main_context);
+    if (!volatile_started.*) {
+        volatile_started.* = true;
+        const c = f.get_context(); // "set c calling method get_context from f"
+        fibers.context.set_context(c); // "call set_context with c"
+    }
+    std.debug.print("main: foo ran on its own stack and control came back\n", .{});
 }
-fn goo(arg: ?*anyopaque) void {
-    const d: *Demo = @ptrCast(@alignCast(arg.?));
-    std.debug.print("{s}: goo start ({d})\n", .{ d.label, d.step });
-    d.step += 1;
-    Fiber.pause();
-    std.debug.print("{s}: goo resumed ({d})\n", .{ d.label, d.step });
+
+// ---------------------------------------------------------------------------
+// Part 2: the brief's scheduler example
+// ---------------------------------------------------------------------------
+
+fn func1() void {
+    std.debug.print("fiber 1\n", .{});
+    fibers.fiber_exit();
 }
+
+fn func2() void {
+    std.debug.print("fiber 2\n", .{});
+    fibers.fiber_exit();
+}
+
+fn schedulerExample(allocator: std.mem.Allocator) !void {
+    var f2 = try Fiber.init(allocator, func2, null);
+    defer f2.deinit(allocator);
+    var f1 = try Fiber.init(allocator, func1, null);
+    defer f1.deinit(allocator);
+
+    try fibers.s.spawn(&f1);
+    try fibers.s.spawn(&f2);
+    fibers.s.do_it();
+}
+
+// ---------------------------------------------------------------------------
+// Part 3: the brief's get_data example
+// ---------------------------------------------------------------------------
+
+fn dataFunc1() void {
+    std.debug.print("fiber 1\n", .{});
+    const dp: *i32 = @ptrCast(@alignCast(fibers.get_data().?));
+    std.debug.print("fiber 1: {d}\n", .{dp.*});
+    dp.* += 1;
+    fibers.fiber_exit();
+}
+
+fn dataFunc2() void {
+    const dp: *i32 = @ptrCast(@alignCast(fibers.get_data().?));
+    std.debug.print("fiber 2: {d}\n", .{dp.*});
+    fibers.fiber_exit();
+}
+
+fn getDataExample(allocator: std.mem.Allocator) !void {
+    var d: i32 = 10;
+    const dp = &d;
+    var f2 = try Fiber.init(allocator, dataFunc2, dp);
+    defer f2.deinit(allocator);
+    var f1 = try Fiber.init(allocator, dataFunc1, dp);
+    defer f1.deinit(allocator);
+
+    try fibers.s.spawn(&f1);
+    try fibers.s.spawn(&f2);
+    fibers.s.do_it();
+}
+
 pub fn main() !void {
-    const a = std.heap.page_allocator;
-    var fd = Demo{ .label = "foo" };
-    var gd = Demo{ .label = "goo" };
-    var f = try Fiber.init(a, foo, @ptrCast(&fd));
-    defer f.deinit(a);
-    var g = try Fiber.init(a, goo, @ptrCast(&gd));
-    defer g.deinit(a);
-    f.resumeFiber();
-    g.resumeFiber();
-    f.resumeFiber();
-    g.resumeFiber();
-    f.resumeFiber();
-}
-test "Fiber context, arguments, separate stacks, pause-resume and completion" {
-    const State = struct { address: usize = 0, count: usize = 0 };
-    const body = struct {
-        fn run(arg: ?*anyopaque) void {
-            const s: *State = @ptrCast(@alignCast(arg.?));
-            var marker: u8 = 0;
-            s.address = @intFromPtr(&marker);
-            s.count += 1;
-            Fiber.pause();
-            s.count += 1;
-        }
-    }.run;
-    var a = State{};
-    var b = State{};
-    var fa = try Fiber.init(std.testing.allocator, body, @ptrCast(&a));
-    defer fa.deinit(std.testing.allocator);
-    var fb = try Fiber.init(std.testing.allocator, body, @ptrCast(&b));
-    defer fb.deinit(std.testing.allocator);
-    try std.testing.expect(fa.get_context() == &fa.context);
-    fa.resumeFiber();
-    fb.resumeFiber();
-    try std.testing.expectEqual(@as(usize, 1), a.count);
-    try std.testing.expectEqual(@as(usize, 1), b.count);
-    try std.testing.expect(a.address != b.address);
-    try std.testing.expect(!fa.finished);
-    fa.resumeFiber();
-    fb.resumeFiber();
-    try std.testing.expectEqual(@as(usize, 2), a.count);
-    try std.testing.expectEqual(@as(usize, 2), b.count);
-    try std.testing.expect(fa.finished and fb.finished);
-    fa.resumeFiber();
-    try std.testing.expectEqual(@as(usize, 2), a.count);
+    const allocator = std.heap.c_allocator;
+
+    std.debug.print("== Part 1: the Fiber class ==\n", .{});
+    try fiberClassExample(allocator);
+
+    std.debug.print("\n== Part 2: scheduler, spawn and do_it ==\n", .{});
+    try schedulerExample(allocator);
+
+    std.debug.print("\n== Part 3: get_data ==\n", .{});
+    try getDataExample(allocator);
 }

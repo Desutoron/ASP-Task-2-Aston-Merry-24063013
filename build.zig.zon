@@ -2,7 +2,7 @@
     .name = .asp_task2,
     .fingerprint = 0x9df9ebf9da82ced,
     .version = "1.0.0",
-    .minimum_zig_version = "0.18.0",
+    .minimum_zig_version = "0.18.0-dev.738",
     .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", "src", "ct_lib/context.h", "ct_lib/context.s", "README.md", "ASP-UFCWR-15-3-TaskB-2026-27.pdf", "assignment.pdf" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "ct_lib", "README.md" },
 }
