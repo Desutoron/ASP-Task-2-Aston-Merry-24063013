@@ -141,7 +141,7 @@ if (volatile_x.* == 0) {                // 4 if x == 0:
 }
 ```
 
-**Why `volatile`?** `set_context` restores registers to the values they had when `get_context` ran. If the optimiser kept `x` in a callee-saved register, the second pass would see the restored value `0` and loop forever. Reading `x` through a `*volatile` pointer forces every access to go to memory, which `set_context` does not roll back. A unit test captures the program's output and checks that it is exactly `a message` twice, in every build mode.
+A `volatile` pointer is used because `set_context` restores registers to the values they had when `get_context` ran. If the optimiser kept `x` in a callee-saved register, the second pass would see the restored value `0` and loop forever. Reading `x` through a `*volatile` pointer forces every access to go to memory, which `set_context` does not roll back. A unit test captures the program's output and checks that it is exactly `a message` twice, in every build mode.
 
 ### Part 2: foo and goo on their own stacks ([`src/task1_stacks.zig`](src/task1_stacks.zig))
 
@@ -171,15 +171,15 @@ pub fn entryStackPointer(stack: []u8) usize {
  low addresses
 ```
 
-**Why the extra 8 bytes?** A normal `call` pushes an 8-byte return address, so on entry to any function the ABI guarantees `(rsp + 8) % 16 == 0`. The assembly enters the function with `push rip; ret`, which leaves rsp exactly where the context put it, with nothing pushed. Subtracting another 8 gives the function the alignment it expects. Without it, compiler-generated aligned SSE instructions (`movaps`) in the function can fault. Tests check `rsp % 16 == 8` for every possible stack end address.
+The ectra 8 bytes are needed because normal `call` pushes an 8-byte return address, so on entry to any function the ABI guarantees `(rsp + 8) % 16 == 0`. The assembly enters the function with `push rip; ret`, which leaves rsp exactly where the context put it, with nothing pushed. Subtracting another 8 gives the function the alignment it expects. Without it, compiler-generated aligned SSE instructions (`movaps`) in the function can fault. Tests check `rsp % 16 == 8` for every possible stack end address.
 
 `foo` and `goo` each get a 64 KiB stack (the brief suggests 4096 bytes, but `std.debug.print` in a Debug build needs more).
 
-**Where does control pass to `goo`?** `foo` cannot `return`: it is on a different stack from `main`, and no return address was pushed, so `ret` would jump to garbage. Control can only leave `foo` through another `set_context`. In Part 2, the last statement of `foo` is `set_context(&goo_context)`, so **control passes to `goo` at the end of `foo`**. `goo` then uses `set_context(&main_context)` to go back to where `main` called `get_context`. A unit test checks that `foo`'s and `goo`'s locals really lie inside `foo_stack` and `goo_stack`.
+`foo` cannot `return`: it is on a different stack from `main`, and no return address was pushed, so `ret` would jump to garbage. Control can only leave `foo` through another `set_context`. In Part 2, the last statement of `foo` is `set_context(&goo_context)`, so **control passes to `goo` at the end of `foo`**. `goo` then uses `set_context(&main_context)` to go back to where `main` called `get_context`. A unit test checks that `foo`'s and `goo`'s locals really lie inside `foo_stack` and `goo_stack`.
 
 ### Part 3: a variant in which foo and goo pause and are resumed
 
-**Can you think of some interesting variants of `get_context`/`set_context`?** Part 3 implements one. Each worker calls `get_context` on *its own* context, then jumps back to `main`. Later `main` calls `set_context` on the worker's saved context, and the worker continues with its local variables intact. This is a coroutine, and it is exactly the mechanism behind `yield` in Task 3. The workers are generated at compile time by `PausingWorker(comptime name, comptime initial)`, so each has its own stack and static state. Other variants:
+Part 3 implements an interesting variant of `get_context`/`set_context`. Each worker calls `get_context` on *its own* context, then jumps back to `main`. Later `main` calls `set_context` on the worker's saved context, and the worker continues with its local variables intact. This is a coroutine, and it is exactly the mechanism behind `yield` in Task 3. The workers are generated at compile time by `PausingWorker(comptime name, comptime initial)`, so each has its own stack and static state. Other variants:
 
 - **Loops without loop syntax**: Part 1 is a loop built from a saved context.
 - **Non-local exit**: like C's `setjmp`/`longjmp`, a deeply nested function can jump straight back to a saved recovery point, much as an exception does.
@@ -229,7 +229,7 @@ main: both finished
 
 `Fiber` also stores the `data` pointer for `get_data`, a `state` (`created → ready → running → finished`), and the context to switch to if the body returns.
 
-**How a new fiber starts.** `set_context` cannot pass arguments, yet the fiber's first code needs to know which `Fiber` it belongs to. `get_context()` stores the fiber's address in **r12**, a callee-saved register that the assembly loads from the context. The fiber's `rip` points at a tiny naked function:
+`set_context` cannot pass arguments, yet the fiber's first code needs to know which `Fiber` it belongs to. `get_context()` stores the fiber's address in **r12**, a callee-saved register that the assembly loads from the context. The fiber's `rip` points at a tiny naked function:
 
 ```zig
 fn entryTrampoline() callconv(.naked) noreturn {
@@ -291,7 +291,7 @@ pub fn fiber_exit(self: *Scheduler) noreturn {
 
 There is no `while`: **the loop is made by `get_context`**. Line 10 saves the scheduler's position. Every time a fiber exits, yields or returns, it calls `set_context(&self.context)`, and execution continues just after line 10 as if `get_context` had returned again. The scheduler tidies up the fiber that just stopped and starts the next one. When the queue is empty it falls through and `do_it` returns. Unlike Task 1's `x`, no `volatile` is needed: nothing is kept in a local variable across the second return, and everything is read through `self`, which lives in memory.
 
-**Why is `s` global?** Fiber bodies have the signature `fn () void` and so receive no parameters. `fiber_exit`, `yield` and `get_data` are called from inside those bodies, so they need a well-known place to find the scheduler: its queue, the running fiber, and the context to jump back to. A global also has a fixed address that lives for the whole program, which matters because every fiber stores a pointer to `s.context` and switches back to it. Everything runs on one thread, so there is no race on the global. The cost is one scheduler per program and hidden shared state. To keep the brief's global API but still test with fresh, leak-checked schedulers, the free functions use whichever `Scheduler` is running `do_it` and fall back to `s`.
+`s` is global because fiber bodies have the signature `fn () void` and so receive no parameters. `fiber_exit`, `yield` and `get_data` are called from inside those bodies, so they need a well-known place to find the scheduler: its queue, the running fiber, and the context to jump back to. A global also has a fixed address that lives for the whole program, which matters because every fiber stores a pointer to `s.context` and switches back to it. Everything runs on one thread, so there is no race on the global. The cost is one scheduler per program and hidden shared state. To keep the brief's global API but still test with fresh, leak-checked schedulers, the free functions use whichever `Scheduler` is running `do_it` and fall back to `s`.
 
 ### `get_data`
 
@@ -422,7 +422,7 @@ for mode in Debug ReleaseSafe ReleaseFast ReleaseSmall; do zig build test -Dopti
 
 The tests use Zig's built-in unit test framework (`test` blocks, `std.testing`). Three techniques make them strict:
 
-- **Exact expected output.** Each demonstration prints through a small helper ([`src/demo_output.zig`](src/demo_output.zig)). A test can capture that text and compare it, character for character, with the output given in the brief, e.g. `"fiber 1\nfiber 2\n"`.
+- **Exact expected output.** Each demonstration prints through a small helper ([`src/demo_output.zig`](src/demo_output.zig)). A test can capture that text and compare it, character for character, with the expected output, e.g. `"fiber 1\nfiber 2\n"`.
 - **Exact ordering.** Library tests have fibers append characters to a trace and compare the whole string. For example, `"b2a"` means *fiber 1 before*, *fiber 2*, *fiber 1 after*.
 - **Leak detection.** Every scheduler and Fiber test allocates with **`std.testing.allocator`**, which fails the test if any fiber, stack or queue buffer is not freed.
 
@@ -496,22 +496,22 @@ All 36 pass in all four optimisation modes on csctcloud, and with the prebuilt `
 
 ### Reflection
 
-- **Why test in all four modes?** Context switching sits underneath the compiler's assumptions. A missing `volatile`, a wrongly aligned stack or a register that is not saved often works in Debug, where values live in memory and frames are simple, then fails in ReleaseFast, where values stay in registers and the compiler uses aligned SSE moves. Passing in every mode is much stronger evidence than passing in Debug alone. The *local variables survive* and *continuation* tests target exactly this.
-- **Memory safety, not just behaviour.** Every scheduler test runs under `std.testing.allocator`, so passing also proves that every stack, `Fiber` and queue buffer is freed. That includes fibers that finish by returning, fibers that never ran (`deinit`), and the heap closures behind `spawnWith`. The stress test multiplies any leak by 500.
-- **Exact output instead of eyeballed output.** Every example in the brief is checked by a test that compares the printed text with the brief's expected output. Library tests compare whole trace strings, which proves the FIFO and round-robin order rather than just that nothing crashed. The *yield and dynamic spawn* test pins down a subtle case: a fiber spawned *before* a yield runs ahead of the yielding fiber.
-- **Every example in the brief is tested twice.** It is checked once as a demonstration, by its exact output, and once as a library test with leak detection. A failure in only one of the two would point either at the demonstration code or at the library.
+- Testing is done in all four modes because context switching sits underneath the compiler's assumptions. A missing `volatile`, a wrongly aligned stack or a register that is not saved often works in Debug, where values live in memory and frames are simple, then fails in ReleaseFast, where values stay in registers and the compiler uses aligned SSE moves. Passing in every mode is much stronger evidence than passing in Debug alone. The *local variables survive* and *continuation* tests target exactly this.
+- Memory saftey is ensured because every scheduler test runs under `std.testing.allocator`, so passing also proves that every stack, `Fiber` and queue buffer is freed. That includes fibers that finish by returning, fibers that never ran (`deinit`), and the heap closures behind `spawnWith`. The stress test multiplies any leak by 500.
+- Every example is checked by a test that compares the printed text with the expected output. Library tests compare whole trace strings, which proves the FIFO and round-robin order rather than just that nothing crashed. The *yield and dynamic spawn* test pins down a subtle case: a fiber spawned *before* a yield runs ahead of the yielding fiber.
+- Every example is checked once as a demonstration, by its exact output, and once as a library test with leak detection. A failure in only one of the two would point either at the demonstration code or at the library.
 - **What the tests do not show:**
-  - **Panic paths.** `fiber_exit` outside a fiber, `do_it` inside one, and so on are not tested, because a Zig test cannot catch a panic. Testing them would need a separate process per case.
-  - **Stack overflow.** Stacks have no guard page, so a fiber that overflows its 64 KiB silently corrupts memory instead of failing a test.
-  - **Other platforms.** Results apply only to x86-64 Linux, which is all the supplied assembly supports.
-  - **Leaks in the global `s`.** It uses the C allocator and is never deinitialised, so tests that use it (the library's free-function test and the Task 3 demonstrations) cannot detect leaks. The same scenarios are also tested on local, leak-checked schedulers.
+  - `fiber_exit` outside a fiber, `do_it` inside one, and so on are not tested, because a Zig test cannot catch a panic. Testing them would need a separate process per case.
+  - Stacks have no guard page, so a fiber that overflows its 64 KiB silently corrupts memory instead of failing a test.
+  - Results apply only to x86-64 Linux, which is all the supplied assembly supports.
+  - The C allocator is used and is never deinitialised, so tests that use it (the library's free-function test and the Task 3 demonstrations) cannot detect leaks. The same scenarios are also tested on local, leak-checked schedulers.
 
 ## Limitations and future work
 
-- **Cooperative only.** A fiber that never yields or exits blocks every other fiber.
-- **Fixed 64 KiB stacks with no overflow detection.** Allocating stacks with `mmap` plus an `mprotect` guard page would turn an overflow into a clean segmentation fault.
-- **Single thread and a single global scheduler.** Production fiber systems, such as Naughty Dog's engine (Gyrling, 2015), run one scheduler per CPU core with work stealing.
-- **No waiting on I/O or on other fibers.** The next steps towards async/await would be:
+- A fiber that never yields or exits blocks every other fiber.
+- Allocating stacks with `mmap` plus an `mprotect` guard page would turn an overflow into a clean segmentation fault.
+- Production fiber systems, such as Naughty Dog's engine (Gyrling, 2015), run one scheduler per CPU core with work stealing.
+- The next steps towards async/await would be:
   - a `join` handle, or a future/promise holding a fiber's result;
   - letting `yield` wait on I/O readiness (`epoll`).
 - **x86-64 System V only**, because that is what the supplied assembly implements.
@@ -519,8 +519,6 @@ All 36 pass in all four optimisation modes on csctcloud, and with the prebuilt `
 ## References
 
 Anthropic (2026) *Claude* [Large language model]. Available at: https://claude.ai (Accessed: 3 December 2026).
-
-Gaster, B.R. (2026) *A Fiber Scheduler (Zig): Assignment*. UFCFWR-15-3 Advanced Systems Programming. University of the West of England. Unpublished module material.
 
 graphitemaster (n.d.) *Fibers, oh my!* Available at: https://graphitemaster.github.io/fibers/ (Accessed: 3 December 2026).
 
